@@ -4,6 +4,7 @@
 
 #include "stdafx.h"
 #include "BonSDK.h"
+#include <stdexcept>
 #include <memory>
 #include "BcasCardReader.h"
 
@@ -43,35 +44,33 @@ const DWORD CBcasCardReader::GetDeviceName(LPTSTR lpszName)
 
 const DWORD CBcasCardReader::GetTotalDeviceNum(void)
 {
-	// B-CASカードが挿入されているカードリーダ数を返す
+	// 利用可能なBCAS/ACASカード数を返す
 
 	// スマートカードリーダ列挙
 	if(!EnumBcasCardReader())return 0UL;
 
-	SCARDHANDLE hBcasCard;
 	DWORD dwBcasCardNum = 0UL;
-	DWORD dwActiveProtocol;
 
 	// 初期化試行
-	for(DWORD dwIndex = 0UL ; dwIndex < m_CardReaderArray.size() ; dwIndex++){
+	for(const auto& p : m_CardReaderArray){
 
-		hBcasCard = 0;
-		dwActiveProtocol = SCARD_PROTOCOL_UNDEFINED;
+		SCARDHANDLE hBcasCard = 0;
+		DWORD dwActiveProtocol = SCARD_PROTOCOL_UNDEFINED;
 
 		// カードリーダに接続
-		if(::SCardConnect(m_ScardContext, m_CardReaderArray[dwIndex].c_str(), SCARD_SHARE_SHARED, SCARD_PROTOCOL_T1, &hBcasCard, &dwActiveProtocol) == SCARD_S_SUCCESS){
+		if(::SCardConnect(m_ScardContext, p.c_str(), SCARD_SHARE_SHARED, SCARD_PROTOCOL_T1, &hBcasCard, &dwActiveProtocol) == SCARD_S_SUCCESS){
 			// プロトコルチェック
 			if(dwActiveProtocol == SCARD_PROTOCOL_T1){
 				// 初期化コマンド送信
-				if(InitialSetting(hBcasCard)){
+				if(InitialSetting(hBcasCard, NULL)){
 					// B-CASカード数インクリメント
 					dwBcasCardNum++;
-					}
 				}
+			}
 			// カードリーダ切断
 			::SCardDisconnect(hBcasCard, SCARD_LEAVE_CARD);
-			}
 		}
+	}
 
 	return dwBcasCardNum;
 }
@@ -93,27 +92,30 @@ const bool CBcasCardReader::OpenCard(void)
 	DWORD dwActiveProtocol;
 
 	// 初期化試行
-	for(DWORD dwIndex = 0UL ; dwIndex < m_CardReaderArray.size() ; dwIndex++){
+	for(const auto& p : m_CardReaderArray){
 
-		m_hBcasCard = 0;
+		SCARDHANDLE hBcasCard = 0;
 		dwActiveProtocol = SCARD_PROTOCOL_UNDEFINED;
 
 		// カードリーダに接続
-		if(::SCardConnect(m_ScardContext, m_CardReaderArray[dwIndex].c_str(), SCARD_SHARE_SHARED, SCARD_PROTOCOL_T1, &m_hBcasCard, &dwActiveProtocol) == SCARD_S_SUCCESS){
+		if(::SCardConnect(m_ScardContext, p.c_str(), SCARD_SHARE_SHARED, SCARD_PROTOCOL_T1, &hBcasCard, &dwActiveProtocol) == SCARD_S_SUCCESS){
 			// プロトコルチェック
 			if(dwActiveProtocol == SCARD_PROTOCOL_T1){
 				// 初期化コマンド送信
-				if(InitialSetting(m_hBcasCard)){
-					// B-CASカード数インクリメント
+				if(InitialSetting(hBcasCard, &m_BcasCardInfo)){
+					m_hBcasCard = hBcasCard;
+					hBcasCard = 0;
+					m_EcmStatus.Clear();
 					break;
-					}
 				}
+			}
 
 			// カードリーダ切断
-			::SCardDisconnect(m_hBcasCard, SCARD_LEAVE_CARD);
-			m_hBcasCard = 0;
+			if(hBcasCard){
+				::SCardDisconnect(hBcasCard, SCARD_LEAVE_CARD);
 			}
 		}
+	}
 
 	return (m_hBcasCard)? true : false;
 }
@@ -124,7 +126,10 @@ void CBcasCardReader::CloseCard(void)
 	if(m_hBcasCard){
 		::SCardDisconnect(m_hBcasCard, SCARD_LEAVE_CARD);
 		m_hBcasCard = 0;
-		}
+		m_dwEcmError = EC_NOT_OPEN;
+		m_BcasCardInfo.Clear();
+		m_EcmStatus.Clear();
+	}
 }
 
 const bool CBcasCardReader::IsInteractive(void)
@@ -153,45 +158,45 @@ const BYTE * CBcasCardReader::GetSystemKey(void)
 
 const BYTE * CBcasCardReader::GetKsFromEcm(const BYTE *pEcmData, const DWORD dwEcmSize)
 {
-	static const BYTE abyEcmReceiveCmd[] = {0x90U, 0x34U, 0x00U, 0x00U};
-
 	// 「ECM Receive Command」を処理する
 	if(!m_hBcasCard){
-		m_dwEcmError = EC_NO_ERROR;
+		m_dwEcmError = EC_NOT_OPEN;
 		return NULL;
-		}
+	}
 
 	// ECMサイズをチェック
 	if(!pEcmData || (dwEcmSize < 30UL) || (dwEcmSize > 256UL)){
 		m_dwEcmError = EC_BADARGUMENT;
 		return NULL;
-		}
+	}
 
 	// バッファ準備
 	DWORD dwRecvSize = 0UL;
 	BYTE SendData[1024];
 	BYTE RecvData[1024];
 	::ZeroMemory(RecvData, sizeof(RecvData));
+	auto Cmd = GetScardCommand(SCARD_COMMAND::ECM_RECEIVE, m_BcasCardInfo.CasType);
+	const auto CmdSize = static_cast<DWORD>(Cmd.size());
 
 	// コマンド構築
-	::CopyMemory(SendData, abyEcmReceiveCmd, sizeof(abyEcmReceiveCmd));			// CLA, INS, P1, P2
-	SendData[sizeof(abyEcmReceiveCmd)] = (BYTE)dwEcmSize;						// COMMAND DATA LENGTH
-	::CopyMemory(&SendData[sizeof(abyEcmReceiveCmd) + 1], pEcmData, dwEcmSize);	// ECM
-	SendData[sizeof(abyEcmReceiveCmd) + dwEcmSize + 1] = 0x00U;					// RESPONSE DATA LENGTH
+	::CopyMemory(SendData, Cmd.data(), CmdSize);				// CLA, INS, P1, P2
+	SendData[CmdSize] = (BYTE)dwEcmSize;						// COMMAND DATA LENGTH
+	::CopyMemory(&SendData[CmdSize + 1], pEcmData, dwEcmSize);	// ECM
+	SendData[CmdSize + dwEcmSize + 1] = 0x00U;					// RESPONSE DATA LENGTH
 
 	// コマンド送信
-	if(!TransmitCommand(m_hBcasCard, SendData, sizeof(abyEcmReceiveCmd) + dwEcmSize + 2UL, RecvData, sizeof(RecvData), &dwRecvSize)){
-		::ZeroMemory(&m_EcmStatus, sizeof(m_EcmStatus));
+	if(!TransmitCommand(m_hBcasCard, SendData, CmdSize + dwEcmSize + 2UL, RecvData, sizeof(RecvData), &dwRecvSize)){
+		m_EcmStatus.Clear();
 		m_dwEcmError = EC_TRANSMIT_ERROR;
 		return NULL;
-		}
+	}
 
 	// サイズチェック
-	if(dwRecvSize != 25UL){
-		::ZeroMemory(&m_EcmStatus, sizeof(m_EcmStatus));
+	if(dwRecvSize < 22UL){
+		m_EcmStatus.Clear();
 		m_dwEcmError = EC_TRANSMIT_ERROR;
 		return NULL;
-		}
+	}
 
 	// レスポンス解析
 	::CopyMemory(m_EcmStatus.KsData, &RecvData[6], sizeof(m_EcmStatus.KsData));
@@ -213,7 +218,7 @@ const BYTE * CBcasCardReader::GetKsFromEcm(const BYTE *pEcmData, const DWORD dwE
 		default :
 			m_dwEcmError = EC_NOT_CONTRACTED;
 			return NULL;
-		}
+	}
 }
 
 const DWORD CBcasCardReader::GetEcmError(void)
@@ -224,8 +229,6 @@ const DWORD CBcasCardReader::GetEcmError(void)
 
 const bool CBcasCardReader::SendEmmSection(const BYTE *pEmmData, const DWORD dwEmmSize)
 {
-	static const BYTE abyEmmReceiveCmd[] = {0x90U, 0x36U, 0x00U, 0x00U};
-
 	// 「EMM Receive Command」を処理する
 	if(!m_hBcasCard)return false;
 
@@ -237,15 +240,17 @@ const bool CBcasCardReader::SendEmmSection(const BYTE *pEmmData, const DWORD dwE
 	BYTE SendData[1024];
 	BYTE RecvData[1024];
 	::ZeroMemory(RecvData, sizeof(RecvData));
+	auto Cmd = GetScardCommand(SCARD_COMMAND::EMM_RECEIVE, m_BcasCardInfo.CasType);
+	const auto CmdSize = static_cast<DWORD>(Cmd.size());
 
 	// コマンド構築
-	::CopyMemory(SendData, abyEmmReceiveCmd, sizeof(abyEmmReceiveCmd));			// CLA, INS, P1, P2
-	SendData[sizeof(abyEmmReceiveCmd)] = (BYTE)dwEmmSize;						// COMMAND DATA LENGTH
-	::CopyMemory(&SendData[sizeof(abyEmmReceiveCmd) + 1], pEmmData, dwEmmSize);	// EMM
-	SendData[sizeof(abyEmmReceiveCmd) + dwEmmSize + 1] = 0x00U;					// RESPONSE DATA LENGTH
+	::CopyMemory(SendData, Cmd.data(), CmdSize);				// CLA, INS, P1, P2
+	SendData[CmdSize] = (BYTE)dwEmmSize;						// COMMAND DATA LENGTH
+	::CopyMemory(&SendData[CmdSize + 1], pEmmData, dwEmmSize);	// EMM
+	SendData[CmdSize + dwEmmSize + 1] = 0x00U;					// RESPONSE DATA LENGTH
 
 	// コマンド送信
-	if(!TransmitCommand(m_hBcasCard, SendData, sizeof(abyEmmReceiveCmd) + dwEmmSize + 2UL, RecvData, sizeof(RecvData), &dwRecvSize))return false;
+	if(!TransmitCommand(m_hBcasCard, SendData, CmdSize + dwEmmSize + 2UL, RecvData, sizeof(RecvData), &dwRecvSize))return false;
 
 	// サイズチェック
 	if(dwRecvSize != 8UL)return false;
@@ -262,13 +267,11 @@ const bool CBcasCardReader::SendEmmSection(const BYTE *pEmmData, const DWORD dwE
 		// 上記以外(例外)
 		default :
 			return false;
-		}
+	}
 }
 
 const WORD CBcasCardReader::GetPowerCtrlInfo(POWERCTRLINFO *pPowerCtrlInfo)
 {
-	BYTE abyReqPowerCtrlCmd[] = {0x90U, 0x80U, 0x00U, 0x00U, 0x01U, 0x00U, 0x00U};
-
 	// 通電制御情報を取得する
 	if(!m_hBcasCard)return 0U;
 
@@ -276,9 +279,11 @@ const WORD CBcasCardReader::GetPowerCtrlInfo(POWERCTRLINFO *pPowerCtrlInfo)
 	DWORD dwRecvSize = 0UL;
 	BYTE RecvData[1024];
 	::ZeroMemory(RecvData, sizeof(RecvData));
+	std::vector<BYTE> Cmd = GetScardCommand(SCARD_COMMAND::POWER_ON_CONTROL, m_BcasCardInfo.CasType);
+	const auto CmdSize = static_cast<DWORD>(Cmd.size());
 
 	// コマンド送信
-	if(!TransmitCommand(m_hBcasCard, abyReqPowerCtrlCmd, sizeof(abyReqPowerCtrlCmd), RecvData, sizeof(RecvData), &dwRecvSize))return 0U;
+	if(!TransmitCommand(m_hBcasCard, Cmd.data(), CmdSize, RecvData, sizeof(RecvData), &dwRecvSize))return 0U;
 
 	// 受信サイズチェック
 	if(dwRecvSize != 20UL)return 0U;
@@ -294,10 +299,10 @@ const WORD CBcasCardReader::GetPowerCtrlInfo(POWERCTRLINFO *pPowerCtrlInfo)
 
 	for(WORD wIndex = 0U ; wIndex < wInfoNum ; wIndex++){
 		// コマンド設定
-		abyReqPowerCtrlCmd[5] = (BYTE)wIndex;
+		Cmd[5] = (BYTE)wIndex;
 
 		// コマンド送信
-		if(!TransmitCommand(m_hBcasCard, abyReqPowerCtrlCmd, sizeof(abyReqPowerCtrlCmd), RecvData, sizeof(RecvData), &dwRecvSize))return 0U;
+		if(!TransmitCommand(m_hBcasCard, Cmd.data(), CmdSize, RecvData, sizeof(RecvData), &dwRecvSize))return 0U;
 
 		// 受信サイズチェック
 		if(dwRecvSize != 20UL)return 0U;
@@ -315,23 +320,18 @@ const WORD CBcasCardReader::GetPowerCtrlInfo(POWERCTRLINFO *pPowerCtrlInfo)
 		pPowerCtrlInfo[wIndex].byDurTime = RecvData[13];
 		pPowerCtrlInfo[wIndex].wNtID = (((WORD)RecvData[14] << 8) | (WORD)RecvData[15]);
 		pPowerCtrlInfo[wIndex].wTsID = (((WORD)RecvData[16] << 8) | (WORD)RecvData[17]);
-		}
+	}
 
 	return wInfoNum;
 }
 
 CBcasCardReader::CBcasCardReader(IBonObject *pOwner)
 	: CBonObject(pOwner)
-	, m_ScardContext(0)
-	, m_hBcasCard(0)
-	, m_dwEcmError(EC_NOT_OPEN)
 {
-	// 内部状態初期化
-	::ZeroMemory(&m_BcasCardInfo, sizeof(m_BcasCardInfo));
-	::ZeroMemory(&m_EcmStatus, sizeof(m_EcmStatus));
-
 	// リソースマネージャコンテキスト確立
-	::SCardEstablishContext(SCARD_SCOPE_USER, NULL, NULL, &m_ScardContext);
+	if(::SCardEstablishContext(SCARD_SCOPE_USER, NULL, NULL, &m_ScardContext) != SCARD_S_SUCCESS){
+		m_ScardContext = 0;
+	}
 }
 
 CBcasCardReader::~CBcasCardReader(void)
@@ -361,9 +361,9 @@ const bool CBcasCardReader::EnumBcasCardReader(void)
 	m_CardReaderArray.clear();
 
 	while(*lpszCurReader){
-		m_CardReaderArray.push_back(lpszCurReader);
-		lpszCurReader += m_CardReaderArray.back().length() + 1UL;
-		}
+		m_CardReaderArray.emplace_back(lpszCurReader);
+		lpszCurReader += ::_tcslen(lpszCurReader) + 1;
+	}
 
 	return (m_CardReaderArray.size())? true : false;
 }
@@ -381,10 +381,8 @@ const bool CBcasCardReader::TransmitCommand(const SCARDHANDLE hBcasCard, const B
 	return (dwReturn == SCARD_S_SUCCESS)? true : false;
 }
 
-const bool CBcasCardReader::InitialSetting(const SCARDHANDLE hBcasCard)
+const bool CBcasCardReader::InitialSetting(const SCARDHANDLE hBcasCard, TAG_BCASCARDINFO *pBcasCardInfo)
 {
-	static const BYTE abyInitSettingCmd[] = {0x90U, 0x30U, 0x00U, 0x00U, 0x00U};
-
 	// 「Initial Setting Conditions Command」を処理する
 	if(!hBcasCard)return false;
 
@@ -392,20 +390,85 @@ const bool CBcasCardReader::InitialSetting(const SCARDHANDLE hBcasCard)
 	DWORD dwRecvSize = 0UL;
 	BYTE RecvData[1024];
 	::ZeroMemory(RecvData, sizeof(RecvData));
+	auto CasType = DetectCasType(hBcasCard);
+	auto Cmd = GetScardCommand(SCARD_COMMAND::INITIAL_SETTING, CasType);
+	const auto CmdSize = static_cast<DWORD>(Cmd.size());
 
 	// コマンド送信
-	if(!TransmitCommand(hBcasCard, abyInitSettingCmd, sizeof(abyInitSettingCmd), RecvData, sizeof(RecvData), &dwRecvSize))return false;
+	if(!TransmitCommand(hBcasCard, Cmd.data(), CmdSize, RecvData, sizeof(RecvData), &dwRecvSize))return false;
 
 	// 受信サイズチェック
-	if(dwRecvSize < 57UL)return false;
+	if(dwRecvSize < 56UL)return false;
 
-	// レスポンス解析
-	::CopyMemory(m_BcasCardInfo.BcasCardID, &RecvData[8],   6UL);	// +8	Card ID
-	::CopyMemory(m_BcasCardInfo.SystemKey,  &RecvData[16], 32UL);	// +16	Descrambling system key
-	::CopyMemory(m_BcasCardInfo.InitialCbc, &RecvData[48],  8UL);	// +48	Descrambler CBC initial value
-
-	// ECMステータス初期化
-	::ZeroMemory(&m_EcmStatus, sizeof(m_EcmStatus));
+	if(pBcasCardInfo){
+		// レスポンス解析
+		pBcasCardInfo->CasType = CasType;
+		::CopyMemory(pBcasCardInfo->BcasCardID, &RecvData[8],   6UL);	// +8	Card ID
+		::CopyMemory(pBcasCardInfo->SystemKey,  &RecvData[16], 32UL);	// +16	Descrambling system key
+		::CopyMemory(pBcasCardInfo->InitialCbc, &RecvData[48],  8UL);	// +48	Descrambler CBC initial value
+	}
 
 	return true;
+}
+
+const std::vector<BYTE>& CBcasCardReader::GetScardCommand(SCARD_COMMAND eScardCmd, CAS_TYPE eCasType)
+{
+	// BCAS/ACASの処理コマンドを返す
+
+	static const std::vector<std::vector<BYTE>> InitialSettingConditions{
+		{0x90U, 0x30U, 0x00U, 0x00U, 0x00U},	// BCAS
+		{0x90U, 0x30U, 0x00U, 0x02U, 0x00U},	// ACAS
+	};
+	static const std::vector<std::vector<BYTE>> PowerOnControlInformationRequests{
+		{0x90U, 0x80U, 0x00U, 0x00U, 0x01U, 0x00U, 0x00U},	// BCAS
+		{0x90U, 0x80U, 0x00U, 0x01U, 0x01U, 0x00U, 0x00U},	// ACAS
+	};
+	static const std::vector<std::vector<BYTE>> EcmReceives{
+		{0x90U, 0x34U, 0x00U, 0x00U},	// BCAS
+		{0x90U, 0x34U, 0x00U, 0x02U},	// ACAS
+	};
+	static const std::vector<std::vector<BYTE>> EmmReceives{
+		{0x90U, 0x36U, 0x00U, 0x00U},	// BCAS
+		{0x90U, 0x36U, 0x00U, 0x01U},	// ACAS (未確認)
+	};
+
+	auto idx = static_cast<int>(eCasType);
+	switch(eScardCmd){
+		case SCARD_COMMAND::INITIAL_SETTING:
+			return InitialSettingConditions.at(idx);
+		case SCARD_COMMAND::POWER_ON_CONTROL:
+			return PowerOnControlInformationRequests.at(idx);
+		case SCARD_COMMAND::ECM_RECEIVE:
+			return EcmReceives.at(idx);
+		case SCARD_COMMAND::EMM_RECEIVE:
+			return EmmReceives.at(idx);
+	}
+
+	throw std::runtime_error("Invalid SCARD_COMMAND value");
+}
+
+CBcasCardReader::CAS_TYPE CBcasCardReader::DetectCasType(const SCARDHANDLE hBcasCard)
+{
+	// ATRからCAS形式を判定する
+
+	BYTE RecvData[1024];
+	DWORD dwRecvSize = sizeof(RecvData);
+	::ZeroMemory(RecvData, sizeof(RecvData));
+
+	if(::SCardStatus(hBcasCard, NULL, NULL, NULL, NULL, RecvData, &dwRecvSize) == SCARD_S_SUCCESS){
+		// BCAS ATR : 3B F0 12 00 FF 91 81 B1 7C 45 1F 01 9B
+		// CCAS ATR : 3B F0 12 00 FF 91 81 B1 7C 45 1F 03 99
+		// ACAS ATR : 3B F0 13 00 FF 91 81 B1 FE 46 1F 03 19
+		if(dwRecvSize >= 13 &&
+			RecvData[0] == 0x3B &&
+			RecvData[1] == 0xF0 &&
+			RecvData[2] == 0x13 &&
+			RecvData[8] == 0xFE
+		){
+			return CAS_TYPE::ACAS;
+		}
+	}
+
+	// ACASでない場合はBCASとみなす
+	return CAS_TYPE::BCAS;
 }

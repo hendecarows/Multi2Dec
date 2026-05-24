@@ -73,4 +73,12 @@ int SCardListReaders(SCARDCONTEXT hContext,
                      /*@null@*/ /*@out@*/ LPCSTR mszGroups,
                      /*@null@*/ /*@out@*/ LPSTR mszReaders,
                      /*@in,out@*/ unsigned int *pcchReaders);
+
+int SCardStatus(SCARDHANDLE hCard,
+                /*@out@*/           LPSTR mszReaderNames,
+                /*in,out,optional*/ unsigned int *pcchReaderLen,
+                /*out,optional*/    unsigned int *pdwState,
+                /*out,optional*/    unsigned int *pdwProtocol,
+                /*out*/             BYTE *pbAtr,
+                /*in,out,optional*/ unsigned int *pcbAtrLen);
 }

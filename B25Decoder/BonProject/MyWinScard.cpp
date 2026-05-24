@@ -80,4 +80,43 @@ int SCardListReaders(SCARDCONTEXT hContext,
 	}
 	return (int)nRet;
 }
+
+int SCardStatus(SCARDHANDLE hCard,
+                /*@out@*/             LPSTR mszReaderNames,
+                /*@in,out,optional@*/ unsigned int *pcchReaderLen,
+                /*@out,optional@*/    unsigned int *pdwState,
+                /*@out,optional@*/    unsigned int *pdwProtocol,
+                /*@out@*/             BYTE *pbAtr,
+                /*@in,out,optional@*/ unsigned int *pcbAtrLen)
+{
+    DWORD cchReaderLen = pcchReaderLen ? *pcchReaderLen : 0;
+    DWORD dwState = pdwState ? *pdwState : 0;
+    DWORD dwProtocol = pdwProtocol ? *pdwProtocol : 0;
+    DWORD cbAtrLen = pcbAtrLen ? *pcbAtrLen : 0;
+
+    LONG nRet = ::SCardStatus(
+        hCard,
+        mszReaderNames,
+        pcchReaderLen ? &cchReaderLen : NULL,
+        pdwState ? &dwState : NULL,
+        pdwProtocol ? &dwProtocol : NULL,
+        pbAtr,
+        pcbAtrLen ? &cbAtrLen : NULL
+    );
+    if (pcchReaderLen) {
+        *pcchReaderLen = (unsigned int)cchReaderLen;
+    }
+    if (pdwState) {
+        *pdwState = (unsigned int)dwState;
+    }
+    if (pdwProtocol) {
+        *pdwProtocol = (unsigned int)dwProtocol;
+    }
+    if (pcbAtrLen) {
+        *pcbAtrLen = (unsigned int)cbAtrLen;
+    }
+
+    return (int)nRet;
+}
+
 }

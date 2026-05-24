@@ -51,12 +51,54 @@ public:
 	virtual ~CBcasCardReader(void);
 
 protected:
+	enum class CAS_TYPE
+	{
+		BCAS,
+		ACAS,
+	};
+
+	enum class SCARD_COMMAND
+	{
+		INITIAL_SETTING,
+		POWER_ON_CONTROL,
+		ECM_RECEIVE,
+		EMM_RECEIVE,
+	};
+
+	struct TAG_BCASCARDINFO
+	{
+		CAS_TYPE CasType = CAS_TYPE::BCAS;	// CasType;
+		BYTE BcasCardID[6] = {};			// Card ID
+		BYTE SystemKey[32] = {};			// Descrambling system key
+		BYTE InitialCbc[8] = {};			// Descrambler CBC initial value
+
+		void Clear()
+		{
+			CasType = CAS_TYPE::BCAS;
+			::ZeroMemory(BcasCardID, sizeof(BcasCardID));
+			::ZeroMemory(SystemKey, sizeof(SystemKey));
+			::ZeroMemory(InitialCbc, sizeof(InitialCbc));
+		}
+	} m_BcasCardInfo;
+
+	struct TAG_ECMSTATUS
+	{
+		BYTE KsData[16] = {};		// Ks Odd + Even
+
+		void Clear()
+		{
+			::ZeroMemory(KsData, sizeof(KsData));
+		}
+	} m_EcmStatus;
+
 	const bool EnumBcasCardReader(void);
 	const bool TransmitCommand(const SCARDHANDLE hBcasCard, const BYTE *pSendData, const DWORD dwSendSize, BYTE *pRecvData, const DWORD dwMaxRecv, DWORD *pdwRecvSize = NULL);
-	const bool InitialSetting(const SCARDHANDLE hBcasCard);
+	const bool InitialSetting(const SCARDHANDLE hBcasCard, TAG_BCASCARDINFO *pBcasCardInfo);
+	const std::vector<BYTE>& GetScardCommand(SCARD_COMMAND eCmd, CAS_TYPE eCasType);
+	CAS_TYPE DetectCasType(const SCARDHANDLE hBcasCard);
 
-	SCARDCONTEXT m_ScardContext;
-	SCARDHANDLE m_hBcasCard;
+	SCARDCONTEXT m_ScardContext = 0;
+	SCARDHANDLE m_hBcasCard = 0;
 
 #ifdef _UNICODE
 	std::vector<std::wstring> m_CardReaderArray;
@@ -64,17 +106,5 @@ protected:
 	std::vector<std::string> m_CardReaderArray;
 #endif
 
-	struct TAG_BCASCARDINFO
-	{
-		BYTE BcasCardID[6];		// Card ID
-		BYTE SystemKey[32];		// Descrambling system key
-		BYTE InitialCbc[8];		// Descrambler CBC initial value
-	} m_BcasCardInfo;
-
-	struct TAG_ECMSTATUS
-	{
-		BYTE KsData[16];		// Ks Odd + Even
-	} m_EcmStatus;
-
-	DWORD m_dwEcmError;
+	DWORD m_dwEcmError = EC_NOT_OPEN;
 };
